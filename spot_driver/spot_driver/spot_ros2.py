@@ -63,6 +63,7 @@ from rclpy.action.server import ServerGoalHandle
 from rclpy.callback_groups import CallbackGroup, MutuallyExclusiveCallbackGroup
 from rclpy.clock import Clock
 from rclpy.impl import rcutils_logger
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.publisher import Publisher
 from rclpy.timer import Rate
 from sensor_msgs.msg import JointState, PointCloud2, PointField
@@ -342,6 +343,10 @@ class SpotROS(Node):
 
         self.group: CallbackGroup = MutuallyExclusiveCallbackGroup()
         self.graph_nav_callback_group: CallbackGroup = MutuallyExclusiveCallbackGroup()
+        # Own group for the arm command topics: in self.group every cmd_vel callback blocks the group for a robot
+        # command RPC, so streamed cmd_vel (e.g. 20-100 Hz) starved the arm callbacks until walking stopped.
+        # The executor is multithreaded, so arm and cmd_vel callbacks now run in parallel.
+        self.arm_callback_group: CallbackGroup = MutuallyExclusiveCallbackGroup()
         rate = self.create_rate(100)
         self.node_rate: Rate = rate
 
@@ -457,6 +462,11 @@ class SpotROS(Node):
             )
 
         self.cmd_duration: float = self.get_parameter("cmd_duration").value
+        # Disable Spot's vision-based body obstacle avoidance for motion commands sent through the stored
+        # mobility params (cmd_vel). Can be toggled at runtime with ros2 param set.
+        self.disable_body_obstacle_avoidance: bool = self.declare_parameter(
+            "disable_body_obstacle_avoidance", False
+        ).value
 
         self.username: str = get_from_env_and_fall_back_to_param("BOSDYN_CLIENT_USERNAME", self, "username", "user")
         self.password: str = get_from_env_and_fall_back_to_param("BOSDYN_CLIENT_PASSWORD", self, "password", "password")
@@ -537,6 +547,9 @@ class SpotROS(Node):
             if not self.spot_wrapper.is_valid:
                 return
 
+            self._apply_obstacle_params(self.disable_body_obstacle_avoidance)
+            self.add_on_set_parameters_callback(self._obstacle_params_callback)
+
             self.spot_cam_wrapper = None
             if self.initialize_spot_cam:
                 try:
@@ -591,10 +604,10 @@ class SpotROS(Node):
 
         if self.has_arm:
             self.create_subscription(
-                JointState, "arm_joint_commands", self.arm_joint_cmd_callback, 100, callback_group=self.group
+                JointState, "arm_joint_commands", self.arm_joint_cmd_callback, 100, callback_group=self.arm_callback_group
             )
             self.create_subscription(
-                PoseStamped, "arm_pose_commands", self.arm_pose_cmd_callback, 100, callback_group=self.group
+                PoseStamped, "arm_pose_commands", self.arm_pose_cmd_callback, 100, callback_group=self.arm_callback_group
             )
 
             if not self.gripperless:
@@ -2516,6 +2529,34 @@ class SpotROS(Node):
             result.message = f"Exception: {type(e)} - {e}"
         # self.get_logger().error(f"RETURN FROM HANDLE: {result}")
         return result
+
+    def _apply_obstacle_params(self, disable: bool) -> None:
+        """Set the body obstacle avoidance flag in the stored mobility params used by cmd_vel."""
+        if not self.spot_wrapper:
+            return
+        mobility_params = self.spot_wrapper.get_mobility_params()
+        mobility_params.obstacle_params.disable_vision_body_obstacle_avoidance = disable
+        self.spot_wrapper.set_mobility_params(mobility_params)
+        self.disable_body_obstacle_avoidance = disable
+        if disable:
+            self.get_logger().warn(
+                COLOR_YELLOW + "Body obstacle avoidance is DISABLED for velocity commands (cmd_vel)." + COLOR_END
+            )
+        else:
+            self.get_logger().info("Body obstacle avoidance is enabled for velocity commands (cmd_vel).")
+        self.get_logger().debug(
+            f"Obstacle params: {self.spot_wrapper.get_mobility_params().obstacle_params}".replace("\n", " ")
+        )
+
+    def _obstacle_params_callback(self, params: List[Parameter]) -> SetParametersResult:
+        """Apply runtime changes of disable_body_obstacle_avoidance."""
+        for param in params:
+            if param.name != "disable_body_obstacle_avoidance":
+                continue
+            if param.type_ != Parameter.Type.BOOL:
+                return SetParametersResult(successful=False, reason="disable_body_obstacle_avoidance must be a bool")
+            self._apply_obstacle_params(param.value)
+        return SetParametersResult(successful=True)
 
     def cmd_velocity_callback(self, data: Twist) -> None:
         """Callback for cmd_vel command"""
