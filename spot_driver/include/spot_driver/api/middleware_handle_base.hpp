@@ -18,5 +18,9 @@ class MiddlewareHandleBase {
     // https://docs.ros.org/en/iron/Concepts/Intermediate/About-Quality-of-Service-Settings.html#qos-compatibilities
     return rclcpp::QoS(publisherHistoryDepth).transient_local().reliable();
   }
+  rclcpp::QoS makeImagePublisherQoS(size_t const publisherHistoryDepth) const {
+    // images and similar publishers should use best_effort to not congest data-flow
+    return rclcpp::QoS(publisherHistoryDepth).transient_local().best_effort();
+  } 
 };
 }  // namespace spot_ros2

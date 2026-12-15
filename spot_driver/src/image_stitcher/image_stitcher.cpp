@@ -25,6 +25,12 @@
 namespace {
 constexpr auto kHistoryDepth = 10;
 
+rmw_qos_profile_t best_effort_qos() {
+  auto qos = rmw_qos_profile_sensor_data;
+  qos.reliability = RMW_QOS_POLICY_RELIABILITY_BEST_EFFORT;
+  return qos;
+}
+
 cv::Vec3d toCvVec3d(const std::vector<double>& flattened) {
   if (flattened.size() != 3) {
     const auto message =
@@ -190,10 +196,11 @@ namespace spot_ros2 {
 
 RclcppCameraSynchronizer::RclcppCameraSynchronizer(const std::shared_ptr<rclcpp::Node>& node) {
   // These topics are remapped onto the actual Spot camera topics in the launch file
-  subscriber_image1_.subscribe(node.get(), "left/image", "raw");
-  subscriber_info1_.subscribe(node, "left/camera_info");
-  subscriber_image2_.subscribe(node.get(), "right/image", "raw");
-  subscriber_info2_.subscribe(node, "right/camera_info");
+  // Have even info topics as best_effort, because image transport only has one qos for image and info
+  subscriber_image1_.subscribe(node.get(), "left/image", "raw", best_effort_qos());
+  subscriber_info1_.subscribe(node, "left/camera_info", best_effort_qos());
+  subscriber_image2_.subscribe(node.get(), "right/image", "raw", best_effort_qos());
+  subscriber_info2_.subscribe(node, "right/camera_info", best_effort_qos());
 
   sync_ = std::make_unique<Synchronizer>(ApproximateTimePolicy(kHistoryDepth), subscriber_image1_, subscriber_info1_,
                                          subscriber_image2_, subscriber_info2_);
@@ -207,8 +214,10 @@ void RclcppCameraSynchronizer::registerCallback(const DualImageCallbackFn& fn) {
 
 RclcppCameraHandle::RclcppCameraHandle(const std::shared_ptr<rclcpp::Node>& node, const std::string& frame_prefix)
     : image_transport_{node},
-      camera_publisher_{
-          image_transport_.advertiseCamera("virtual_camera/image", 1)},  // Remap to actual topic in launch file
+      camera_publisher_(
+              node.get(),
+	      "virtual_camera/image",
+	      best_effort_qos()),
       tf_broadcaster_{node} {
   // Name of the frame to relate the virtual camera with respect to
   const auto body_frame_param = node->declare_parameter("body_frame", "body");

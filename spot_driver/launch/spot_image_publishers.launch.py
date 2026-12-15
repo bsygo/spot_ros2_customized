@@ -53,6 +53,7 @@ def create_depth_registration_nodelets(
                         PathJoinSubstitution(["depth_registered", camera, "camera_info"]).perform(context),
                     ),
                 ],
+                #parameters=[f"qos_overrides./depth_registered/{camera}/image.publisher.reliability": "best_effort"],
             )
         )
     return composable_node_descriptions
@@ -193,6 +194,27 @@ def launch_setup(context: LaunchContext, ld: LaunchDescription) -> None:
             condition=IfCondition(LaunchConfiguration("stitch_front_images")),
         )
         ld.add_action(image_stitcher_node)
+
+        # Image stitcher for depth images
+        cam_prefix = f"/{spot_name}" if spot_name else ""
+        depth_stitcher_node = launch_ros.actions.Node(
+            package="spot_driver",
+            executable="image_stitcher_node",
+            name="depth_stitcher_node",
+            namespace=spot_name,
+            output="screen",
+            remappings=[
+                (f"{cam_prefix}/left/image", f"{cam_prefix}/depth_registered/frontleft_virtual/image"),
+                (f"{cam_prefix}/left/camera_info", f"{cam_prefix}/depth_registered/frontleft_virtual/camera_info"),
+                (f"{cam_prefix}/right/image", f"{cam_prefix}/depth_registered/frontright_virtual/image"),
+                (f"{cam_prefix}/right/camera_info", f"{cam_prefix}/depth_registered/frontright_virtual/camera_info"),
+                (f"{cam_prefix}/virtual_camera/image", f"{cam_prefix}/depth_registered/{virtual_camera_frame}/image"),
+                (f"{cam_prefix}/virtual_camera/camera_info", f"{cam_prefix}/depth_registered/{virtual_camera_frame}/camera_info"),
+            ],
+            parameters=[configured_params, stitcher_params],
+            condition=IfCondition(LaunchConfiguration("stitch_front_images")),
+        )
+        ld.add_action(depth_stitcher_node)
 
 
 def generate_launch_description() -> launch.LaunchDescription:
